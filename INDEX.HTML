@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Smile Hero - Game Kesihatan Gigi</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3"></script>
+
+    <style>
+        :root {
+            --primary: #2196f3;
+            --success: #4caf50;
+            --danger: #f44336;
+        }
+        body {
+            font-family: 'Arial Rounded MT Bold', 'Helvetica', sans-serif;
+            text-align: center;
+            background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%);
+            margin: 0;
+            color: #1e293b;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #game-container { max-width: 500px; width: 95%; padding: 20px; }
+        
+        /* Header & Score */
+        .header { display: flex; justify-content: space-between; background: white; padding: 15px; border-radius: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); margin-bottom: 15px; }
+        .score-text { font-size: 20px; font-weight: bold; color: var(--primary); }
+        
+        /* Video Box */
+        #video-wrapper {
+            position: relative;
+            width: 240px;
+            height: 180px;
+            margin: 0 auto 15px;
+            border: 6px solid white;
+            border-radius: 20px;
+            overflow: hidden;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+        }
+        video { width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; }
+
+        /* Game UI */
+        .card { background: white; padding: 20px; border-radius: 25px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+        .food-emoji { font-size: 90px; margin: 10px 0; transition: transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+        .food-name { font-size: 28px; margin: 0; text-transform: uppercase; letter-spacing: 2px; }
+        
+        .tilt-guide { display: flex; justify-content: space-between; margin-top: 15px; }
+        .guide-btn { padding: 10px; border-radius: 12px; width: 45%; color: white; font-weight: bold; font-size: 14px; }
+        .btn-good { background: var(--success); }
+        .btn-bad { background: var(--danger); }
+
+        /* Message Overlay */
+        #overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            display: none; align-items: center; justify-content: center;
+            z-index: 100; flex-direction: column; color: white;
+            font-size: 40px; font-weight: bold; text-shadow: 2px 2px 10px rgba(0,0,0,0.3);
+        }
+
+        /* Progress Bar */
+        .progress-bar { width: 100%; height: 10px; background: #cbd5e1; border-radius: 5px; margin-top: 20px; overflow: hidden; }
+        #progress-fill { width: 0%; height: 100%; background: var(--primary); transition: width 0.3s; }
+
+        .correct-jump { transform: scale(1.3) rotate(10deg); }
+    </style>
+</head>
+<body>
+
+<div id="overlay"></div>
+
+<div id="game-container">
+    <div class="header">
+        <div class="score-text">⭐ SKOR: <span id="score">0</span></div>
+        <div class="score-text">🍎 <span id="count">1</span>/6</div>
+    </div>
+
+    <div id="video-wrapper">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <div class="card" id="game-card">
+        <div id="emoji-display" class="food-emoji">🍎</div>
+        <h2 id="food-name" class="food-name">Epal</h2>
+        
+        <div class="tilt-guide">
+            <div class="guide-btn btn-good">⬅️ BAIK</div>
+            <div class="guide-btn btn-bad">BURUK ➡️</div>
+        </div>
+
+        <div class="progress-bar"><div id="progress-fill"></div></div>
+    </div>
+</div>
+
+<script type="module">
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+
+    const video = document.getElementById('webcam');
+    const emojiEl = document.getElementById('emoji-display');
+    const nameEl = document.getElementById('food-name');
+    const scoreEl = document.getElementById('score');
+    const countEl = document.getElementById('count');
+    const progressEl = document.getElementById('progress-fill');
+    const overlay = document.getElementById('overlay');
+
+    let faceLandmarker;
+    let isWaiting = false;
+    let currentIdx = 0;
+    let score = 0;
+
+    const foodList = [
+        { name: "Epal", emoji: "🍎", type: "good", info: "Epal rangup dan membersihkan gigi!" },
+        { name: "Gula-gula", emoji: "🍭", type: "bad", info: "Gula boleh menyebabkan gigi berlubang." },
+        { name: "Susu", emoji: "🥛", type: "good", info: "Kalsium dalam susu kuatkan tulang gigi." },
+        { name: "Air Berkarbonat", emoji: "🥤", type: "bad", info: "Asid dalam air gas merosakkan gigi." },
+        { name: "Lobak Merah", emoji: "🥕", type: "good", info: "Sangat baik untuk gusi dan gigi!" },
+        { name: "Donat", emoji: "🍩", type: "bad", info: "Kurangkan makanan manis untuk senyuman cantik." }
+    ];
+
+    async function init() {
+        const fileset = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+        faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task`, delegate: "GPU" },
+            runningMode: "VIDEO", numFaces: 1
+        });
+        navigator.mediaDevices.getUserMedia({ video: true }).then(s => {
+            video.srcObject = s;
+            video.addEventListener("loadeddata", predict);
+        });
+    }
+
+    async function predict() {
+        if (faceLandmarker && !isWaiting) {
+            const results = faceLandmarker.detectForVideo(video, performance.now());
+            if (results.faceLandmarks?.[0]) {
+                const pts = results.faceLandmarks[0];
+                const tilt = pts[33].y - pts[263].y; // Beza ketinggian mata
+
+                if (tilt < -0.09) check("good"); // Condong Kiri
+                else if (tilt > 0.09) check("bad"); // Condong Kanan
+            }
+        }
+        requestAnimationFrame(predict);
+    }
+
+    function check(choice) {
+        isWaiting = true;
+        const item = foodList[currentIdx];
+        const win = (choice === item.type);
+
+        if (win) {
+            score += 20;
+            scoreEl.innerText = score;
+            showFeedback("✅ BETUL!", "#4caf50");
+            emojiEl.classList.add('correct-jump');
+        } else {
+            showFeedback("❌ SALAH!", "#f44336");
+        }
+
+        setTimeout(() => {
+            overlay.style.display = 'none';
+            emojiEl.classList.remove('correct-jump');
+            next();
+        }, 2500);
+    }
+
+    function showFeedback(msg, color) {
+        overlay.style.display = 'flex';
+        overlay.style.backgroundColor = color + "ee";
+        overlay.innerHTML = `<div>${msg}</div><div style="font-size:20px; padding
